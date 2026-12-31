@@ -9,7 +9,8 @@
     "seed": "node seed/seed.js",
     "check-config": "node scripts/check-config.js",
     "smoke": "node scripts/run-smoke.js",
-    "test": "node --test"
+    "test": "node --test",
+    "seed:auto": "node seed/seed-if-empty.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

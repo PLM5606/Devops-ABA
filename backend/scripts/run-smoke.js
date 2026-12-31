@@ -43,7 +43,8 @@ async function main() {
   console.log("\nSeatSync end-to-end smoke test");
   console.log("This test creates a temporary test user and confirms two demo seats.\n");
 
-  const health = await fetch("http://localhost:5000/health").then(async (r) => ({ ok: r.ok, data: await r.json() }));
+  const healthUrl = (process.env.HEALTH_URL || `${baseUrl.replace(/\/api$/, "")}/health`).replace(/\/$/, "");
+  const health = await fetch(healthUrl).then(async (r) => ({ ok: r.ok, data: await r.json() }));
   assert(health.ok && health.data.database === "connected", "Backend is running and MongoDB is connected");
 
   const diagnostics = await api("/diagnostics");

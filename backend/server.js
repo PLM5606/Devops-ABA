@@ -58,6 +58,23 @@ const corsOrigin = (origin, callback) => {
 app.use(cors({ origin: corsOrigin }));
 app.use(express.json({ limit: "20kb" }));
 
+const httpMetrics = {
+  total: 0,
+  byStatusClass: { "2xx": 0, "3xx": 0, "4xx": 0, "5xx": 0 }
+};
+
+app.use((req, res, next) => {
+  if (req.path === "/metrics") return next();
+  res.on("finish", () => {
+    httpMetrics.total += 1;
+    const statusClass = `${Math.floor(res.statusCode / 100)}xx`;
+    if (httpMetrics.byStatusClass[statusClass] !== undefined) {
+      httpMetrics.byStatusClass[statusClass] += 1;
+    }
+  });
+  next();
+});
+
 const io = new Server(server, {
   cors: { origin: corsOrigin, methods: ["GET", "POST"] }
 });
@@ -71,6 +88,59 @@ app.get("/health", (req, res) => {
     authConfigured: Boolean(process.env.JWT_SECRET),
     api: "SeatSync Cinema Booking API"
   });
+});
+
+// Prometheus exposition format endpoint scraped by Prometheus and visualized in Grafana.
+app.get("/metrics", async (req, res) => {
+  const dbConnected = mongoose.connection.readyState === 1 ? 1 : 0;
+  const seatCounts = { available: 0, held: 0, booked: 0 };
+  if (dbConnected) {
+    try {
+      const grouped = await Seat.aggregate([
+        { $group: { _id: "$status", count: { $sum: 1 } } }
+      ]);
+      for (const item of grouped) {
+        if (Object.prototype.hasOwnProperty.call(seatCounts, item._id)) {
+          seatCounts[item._id] = item.count;
+        }
+      }
+    } catch {
+      // Retain default counters if aggregation fails transiently.
+    }
+  }
+
+  const activeWs = io.engine?.clientsCount ?? 0;
+  const lines = [
+    "# HELP seatsync_db_connected MongoDB connection status (1 = connected, 0 = disconnected)",
+    "# TYPE seatsync_db_connected gauge",
+    `seatsync_db_connected ${dbConnected}`,
+    "# HELP seatsync_active_websocket_connections Active Socket.IO client connections",
+    "# TYPE seatsync_active_websocket_connections gauge",
+    `seatsync_active_websocket_connections ${activeWs}`,
+    "# HELP seatsync_http_requests_total Total HTTP requests handled by SeatSync API",
+    "# TYPE seatsync_http_requests_total counter",
+    `seatsync_http_requests_total ${httpMetrics.total}`,
+    "# HELP seatsync_http_responses_total HTTP responses grouped by status class",
+    "# TYPE seatsync_http_responses_total counter",
+    `seatsync_http_responses_total{status_class="2xx"} ${httpMetrics.byStatusClass["2xx"]}`,
+    `seatsync_http_responses_total{status_class="3xx"} ${httpMetrics.byStatusClass["3xx"]}`,
+    `seatsync_http_responses_total{status_class="4xx"} ${httpMetrics.byStatusClass["4xx"]}`,
+    `seatsync_http_responses_total{status_class="5xx"} ${httpMetrics.byStatusClass["5xx"]}`,
+    "# HELP seatsync_seats_total Current number of cinema seats by status",
+    "# TYPE seatsync_seats_total gauge",
+    `seatsync_seats_total{status="available"} ${seatCounts.available}`,
+    `seatsync_seats_total{status="held"} ${seatCounts.held}`,
+    `seatsync_seats_total{status="booked"} ${seatCounts.booked}`,
+    "# HELP seatsync_process_uptime_seconds Node.js process uptime in seconds",
+    "# TYPE seatsync_process_uptime_seconds gauge",
+    `seatsync_process_uptime_seconds ${process.uptime().toFixed(2)}`,
+    "# HELP seatsync_process_resident_memory_bytes Resident set size memory in bytes",
+    "# TYPE seatsync_process_resident_memory_bytes gauge",
+    `seatsync_process_resident_memory_bytes ${process.memoryUsage().rss}`
+  ];
+
+  res.set("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+  res.send(`${lines.join("\n")}\n`);
 });
 
 // Safe diagnostics for setup: counts only, no credentials or personal data.
@@ -180,6 +250,22 @@ try {
     releaseExpiredHolds().catch((error) => console.error("[SeatSync] Hold cleanup failed:", error.message));
   }, 5000);
   cleanupTimer.unref?.();
+
+  let shuttingDown = false;
+  const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[SeatSync] Received ${signal}. Closing server gracefully...`);
+    clearInterval(cleanupTimer);
+    io.close();
+    server.close(async () => {
+      await mongoose.disconnect().catch(() => {});
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10000).unref?.();
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
 } catch (error) {
   console.error("\n[SeatSync] MongoDB connection failed.");
   console.error(`MongoDB hostname loaded from backend/.env: ${getMongoHost()}`);

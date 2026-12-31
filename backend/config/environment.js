@@ -11,6 +11,10 @@ export const envFilePath = path.join(backendDirectory, ".env");
  * (for example MONGO_URI containing YOUR_CLUSTER) from silently winning.
  */
 export function loadEnvironment() {
+  // In Docker/CI containers, environment variables are injected directly by the runtime.
+  if (process.env.SKIP_DOTENV === "true") {
+    return { parsed: {} };
+  }
   const result = dotenv.config({ path: envFilePath, override: true });
   if (result.error && result.error.code !== "ENOENT") {
     throw new Error(`Could not read ${envFilePath}: ${result.error.message}`);
