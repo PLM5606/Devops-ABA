@@ -1,6 +1,12 @@
 import { io } from "socket.io-client";
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || "http://localhost:5000";
+const rawSocketUrl = import.meta.env.VITE_SOCKET_URL;
+const SOCKET_URL =
+  rawSocketUrl === undefined
+    ? "http://localhost:5000"
+    : rawSocketUrl === "same-origin"
+      ? window.location.origin
+      : rawSocketUrl;
 
 export const socket = io(SOCKET_URL, {
   autoConnect: true,
